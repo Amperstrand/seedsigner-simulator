@@ -54,3 +54,4 @@ test/test_musig_e2e.py
 test/test_musig_panel.py
 test/test_musig_wallet.py
 test/test_pool_conformance.py
+build/out-cryptolab/

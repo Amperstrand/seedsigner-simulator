@@ -48,6 +48,25 @@ class RemoteLinkError(Exception):
         self.detail = detail
 
 
+class JsLink:
+    """The browser's link, from Python: js is wallet-remote.js's worker half,
+    with request(text) -> reply text (both JSON, synchronous: it parks on
+    shared memory for one round trip) and card() -> "id|type"."""
+
+    def __init__(self, js):
+        self._js = js
+
+    def card(self):
+        return self._js.card()
+
+    def call(self, op, **fields):
+        reply = json.loads(self._js.request(json.dumps({"op": op, **fields}, separators=(",", ":"))))
+        if not reply.get("ok"):
+            raise RemoteLinkError(reply.get("error", "unknown"),
+                                  **{k: v for k, v in reply.items() if k not in ("ok", "id", "error")})
+        return reply
+
+
 class RemoteCard:
     """One leased virtual card as pysatochip sees it.
 
@@ -59,10 +78,12 @@ class RemoteCard:
     APPLET = "Remote"
     KIND = KIND_REMOTE
 
-    def __init__(self, link, card_id, card_type):
+    def __init__(self, link, card_id, card_type, log=None):
         self.link = link
+        self._log = log
         self.card_id = card_id
-        self.aid, self.APPLET = APPLETS.get(card_type, (None, card_type))
+        self._type = card_type
+        self.aid, self.APPLET = APPLETS.get(card_type, (None, card_type or "Remote"))
         self.label = card_id
         self.index = REMOTE_INDEX
         self.atr = []
@@ -73,11 +94,28 @@ class RemoteCard:
         self._cplc = None
         self._iin = b""
         self._cin = b""
+        self._picked = None
 
     # -- transport ----------------------------------------------------------
 
+    def _identity(self):
+        """Adopt the card the user picked on the page, when the link knows it.
+
+        The browser's link exposes card() -> "id|type" (wallet-remote.js); a
+        CPython WebSocketLink does not, and the tests name the card up front.
+        Cheap enough to ask at every mention: it is a read of shared memory."""
+        if not hasattr(self.link, "card"):
+            return
+        picked = self.link.card()
+        if picked and picked != self._picked:
+            self._picked = picked
+            card_id, _, card_type = picked.partition("|")
+            self.card_id, self.label = card_id, card_id
+            self.aid, self.APPLET = APPLETS.get(card_type, (None, card_type or "Remote"))
+
     def connect(self):
         """Attach through the link (exclusive on the service side)."""
+        self._identity()
         try:
             info = self.link.call("connect", card=self.card_id)
         except RemoteLinkError as exc:
@@ -123,7 +161,8 @@ class RemoteCard:
         applet loses its verified PIN when it is deselected: the repaint would
         log the wallet out of the card it was using.
         """
-        if len(apdu) < 5 or len(response) < 2 or response[-2:] != b"\x90\x00":
+        # pysatochip sends GET DATA as a bare 4-byte header, so no Lc/Le is required here.
+        if len(apdu) < 4 or len(response) < 2 or response[-2:] != b"\x90\x00":
             return
         cla, ins, p1, p2 = apdu[0], apdu[1], apdu[2], apdu[3]
         body = response[:-2]
@@ -142,6 +181,8 @@ class RemoteCard:
                 self._iin = body
             elif (p1, p2) == (0x00, 0x45):
                 self._cin = body
+                if self._log is not None:
+                    self._log(f"[card] {self.label} identity read off the wire: uid={self.uid_sha1}")
 
     @property
     def uid_sha1(self):
@@ -164,7 +205,7 @@ def install_remote(link, card_id, card_type, log=None):
     """Give the reader its remote card. Called by the worker once the page has
     a link (a WebSocket to the card service, authenticated by a lease)."""
     global _remote, _log
-    _remote = RemoteCard(link, card_id, card_type)
+    _remote = RemoteCard(link, card_id, card_type, log)
     _log = log
     return _remote
 

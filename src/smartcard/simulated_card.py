@@ -1187,11 +1187,14 @@ def kind_for(index):
 
 def current_card():
     index = inserted_index()
+    remote = remote_card.remote_card()
+    if index == remote_card.REMOTE_INDEX and remote is not None:
+        # Which leased card the page picked may have changed since last time.
+        remote._identity()
+        return remote
     # The fourth slot is not a card here but one somewhere else: a leased
     # virtual JavaCard behind the page's link to a card service. Nothing in
     # this registry describes it; see remote_card.py.
-    if index == remote_card.REMOTE_INDEX:
-        return remote_card.remote_card()
     if not 0 <= index < CARD_COUNT:
         return None
     return CARDS[index][kind_for(index)]
@@ -1289,6 +1292,10 @@ def poll():
     _announced = card
     if removed is not None:
         _say(f"{removed.label} removed, {removed.APPLET}")
+        # A remote card leaving the reader releases its lease on the service,
+        # so the next card -- or the same one coming back -- attaches afresh.
+        if removed is remote_card.remote_card():
+            removed.disconnect()
     if added is not None:
         _say(f"{added.label} inserted, uid={added.uid_sha1}, {added.APPLET}")  # remote: 'unqueried' until the wallet asks
     _polling = True
@@ -1385,6 +1392,11 @@ class SimulatedCardConnection:
         return self
 
     def disconnect(self):
+        # pysatochip disconnects when it is told the card went away; a remote
+        # card must hear that too, or the next insertion would transmit against
+        # a lease the service has already taken back.
+        if self.card is remote_card.remote_card() and self.card is not None:
+            self.card.disconnect()
         poll()
 
     def addObserver(self, observer):

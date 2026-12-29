@@ -5,12 +5,13 @@
 // responsive, and input is handed over through a SharedArrayBuffer so the
 // worker's blocking loop can be woken without any change to SeedSigner itself.
 
-importScripts("pyodide-e24b45d3/pyodide.js", "wallet-camera.js", "wallet-cards.js");
+importScripts("pyodide-e24b45d3/pyodide.js", "wallet-camera.js", "wallet-cards.js", "wallet-remote.js");
 
 let pyodide = null;
 let keyBuffer = null; // Int32Array over SharedArrayBuffer: [state, keycode]
 let camera = null;    // the page's half of the camera channel, see wallet-camera.js
 let cards = null;     // the page's card tray, see wallet-cards.js
+let remote = null;    // the page's link to a leased virtual card, see wallet-remote.js
 let debug = false;    // ?debug=1 on the page; otherwise js_log says nothing
 
 // Which of the two built wallet zips to unpack. The page decides; see
@@ -49,6 +50,9 @@ self.onmessage = async (event) => {
     // A page with no tray is a page whose reader keeps the card it starts
     // with, which is how this worked before the tray existed.
     cards = event.data.cardBuffer ? CardTray.forWorker(event.data.cardBuffer) : null;
+    // A page with no remote buffer has no remote slot: the tray is the three
+    // simulated cards it always was.
+    remote = event.data.remoteBuffer ? RemoteChannel.forWorker(event.data.remoteBuffer) : null;
     debug = !!event.data.debug;
     if (event.data.firmware) firmware = event.data.firmware;
     if (event.data.bitcoinNetwork) bitcoinNetwork = event.data.bitcoinNetwork;
@@ -170,6 +174,7 @@ async function boot(width, height) {
 
   pyodide.globals.set("js_camera", camera);
   pyodide.globals.set("js_cards", cards);
+  pyodide.globals.set("js_remote", remote);
 
   pyodide.runPython(shims(width, height, bitcoinNetwork));
   post("ready", {});
@@ -606,6 +611,12 @@ browser_qr.install(_poll_button)
 if js_cards is not None and ${firmware === "smartcard" || firmware === "doomsigner" ? "True" : "False"}:
     from smartcard import simulated_card
     simulated_card.install(js_cards, js_log)
+    # The fourth slot: a leased virtual JavaCard reached through the page's
+    # WebSocket (wallet-remote.js). Installed, not connected: the link is made
+    # when the wallet first transmits to it, with the card the user picked.
+    from smartcard import remote_card
+    if js_remote is not None:
+        remote_card.install_remote(remote_card.JsLink(js_remote), "remote", "", js_log)
 
 js_report_size(renderer.canvas_width, renderer.canvas_height)
 

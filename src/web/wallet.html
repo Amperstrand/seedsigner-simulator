@@ -10,7 +10,7 @@
      asks it anything until the simulator wallet is opened or the multisig
      tutorial is started, and the device's own firmware never talks to it at
      all: both of those are the coordinator, on the page, beside the device. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://signet.bitsaga.be; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://signet.bitsaga.be wss: ws:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>SeedSigner wallet simulator</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -1131,6 +1131,7 @@
 <script src="seedsigner-device.js"></script>
 <script src="wallet-camera.js"></script>
 <script src="wallet-cards.js"></script>
+  <script src="wallet-remote.js"></script>
 <script src="qr-encode.js"></script>
 <script src="ur-decode.js"></script>
 <script src="signet-coordinator.js?doom4"></script>
@@ -1589,6 +1590,11 @@ const cameraBuffer = CameraChannel.createBuffer();
 // would be a control for something that does not exist, and no buffer is
 // allocated to carry what it would have said.
 const cardBuffer = SMARTCARD ? CardTray.createBuffer() : null;
+// And the link to a leased virtual card on the LAN (wallet-remote.js): the page
+// owns the socket, the worker parks on shared memory for each round trip. Only
+// under the smartcard firmware, for the same reason as the tray.
+const remoteBuffer = SMARTCARD && window.RemoteChannel ? RemoteChannel.createBuffer() : null;
+const remoteRelay = remoteBuffer ? RemoteChannel.runPage(remoteBuffer) : null;
 
 // An index into BUTTON_NAMES on the Python side. This fork identifies
 // buttons by name rather than GPIO number, and the shared buffer carries ints.
@@ -1985,6 +1991,10 @@ function startWallet() {
         statusEl.textContent = "";
         statusEl.className = "ready";
       }
+    } else if (type === "remote-request") {
+      // The worker parked on shared memory and wants one round trip to the card
+      // service; the page is the only side with an event loop. See wallet-remote.js.
+      if (remoteRelay) remoteRelay.onRequest(event.data.length);
     } else if (type === "log") {
       // The narration the tests read is also the tutorial's oracle and the only
       // account this page has of where a visitor actually got to, so the worker
@@ -2049,7 +2059,9 @@ function startWallet() {
     source: cameraSource,
     onTrouble: (message) => { cameraHint.textContent = message; },
   });
-  const tray = cardBuffer ? CardTray.runPage(cardBuffer, "cardtray") : null;
+  const tray = cardBuffer
+    ? CardTray.runPage(cardBuffer, "cardtray", { remote: remoteRelay, cardserviceUrl: search.get("cardservice") })
+    : null;
 
   const slot = document.getElementById("tutorial-slot");
   if (TUTORIAL) {
@@ -2114,7 +2126,7 @@ function startWallet() {
   // counted by are both that stream, and neither can be behind a URL parameter
   // nobody sets. ?debug=1 still decides what reaches the console.
   worker.postMessage({
-    type: "init", sharedBuffer: shared, cameraBuffer, cardBuffer,
+    type: "init", sharedBuffer: shared, cameraBuffer, cardBuffer, remoteBuffer,
     width: W, height: H, debug: true, firmware: FIRMWARE,
     bitcoinNetwork: BITCOIN_NETWORK,
   });
