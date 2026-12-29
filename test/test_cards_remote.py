@@ -25,6 +25,29 @@ import harness
 from harness import Log, check, report
 from test_cards_browser import EMPTY, back_to_home, open_card_info, press  # noqa: E402
 
+
+def open_satochip_info(page, log):
+    """Tools -> Smartcard -> Satochip -> Card Settings -> Card Info, the menu a
+    Satochip answers: the SeedKeeper menu's Card Info filters for a SeedKeeper
+    applet, and a Satochip-only card does not have one (pysatochip then reports
+    'No suitable card found', which is the card being honest, not a fault)."""
+    press(page, "ArrowDown")            # Scan -> Tools, a 2x2 grid
+    press(page, "Enter")
+    press(page, "ArrowDown", 3)         # new seed, new seed, passwords, [smartcard]
+    press(page, "Enter")
+    press(page, "ArrowDown")            # SeedKeeper -> [Satochip]; B13 has no Common
+    press(page, "Enter")                # Satochip functions
+    press(page, "ArrowDown", 5)         # Initialise, Xpub, Fingerprint, Descriptor, PSBT -> [Card Settings]
+    press(page, "Enter")
+    press(page, "Enter")                # Card Info, first in the list
+
+
+def open_card_info_for(page, log, card_type):
+    if card_type == "satochip":
+        open_satochip_info(page, log)
+    else:
+        open_card_info(page, log)
+
 from playwright.sync_api import sync_playwright
 
 SERVICE_URL = os.environ.get("CARDSERVICE_URL", "ws://127.0.0.1:8765")
@@ -37,8 +60,17 @@ FIRST_TYPE = os.environ.get("REMOTE_TYPE", "satochip")
 def main() -> int:
     if not TOKEN:
         sys.exit("no lease token: set CARDSERVICE_TOKEN or CARDSERVICE_TOKEN_FILE")
+    # Against a deployed VM the page is HTTPS under the lab's own CA. Chromium
+    # on this host has no certutil to import it, so the test's browser trusts
+    # exactly that one key: an SPKI pin, not ignore_https_errors (every other
+    # certificate is still verified as usual). SIM_CA_SPKI = base64 sha256 of
+    # the CA's SubjectPublicKeyInfo (see vm/run-demo.sh --ca).
+    args = []
+    spki = os.environ.get("SIM_CA_SPKI")
+    if spki:
+        args.append("--ignore-certificate-errors-spki-list=" + spki)
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=args)
         context = browser.new_context(viewport={"width": 900, "height": 1200})
         page = context.new_page()
         log = Log(page)
@@ -83,7 +115,7 @@ def main() -> int:
               page.locator(".cardtray-slotlabel").inner_text())
         check("its name is the leased card's", FIRST_CARD in page.locator(".cardtray-remote-card .cardtray-name").inner_text())
         window = log.mark()
-        open_card_info(page, log)
+        open_card_info_for(page, log, FIRST_TYPE)
         # The wallet's own observer notices the card, connects, and pysatochip
         # identifies it: the UID is CPLC+IIN+CIN hashed, and our side reads the
         # same three blobs off the replies it relayed, so the two must agree.
@@ -119,7 +151,7 @@ def main() -> int:
               page.locator(".cardtray-slotlabel").inner_text() == EMPTY)
         # pyscard's monitors are polled on the caller's thread, so the wallet
         # has to reach for a card before Python says it is gone (as upstream).
-        open_card_info(page, log)
+        open_card_info_for(page, log, FIRST_TYPE)
         log.wait(rf"\[card\] {re.escape(FIRST_CARD)} removed", 120, "Python to see it go", window)
         check("Python saw the removal", True)
         log.wait(r"\[card\] asked for a card, reader is empty", 60, "the reader to read as empty", window)
