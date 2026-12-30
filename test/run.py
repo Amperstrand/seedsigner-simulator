@@ -64,6 +64,11 @@ SUITE = [
     ("cards_seedkeeper", ["test_cards_seedkeeper.py"], True),
     ("cards_descriptor", ["test_cards_seedkeeper_descriptor.py"], True),
     ("cards_empty_seedkeeper", ["test_cards_empty_seedkeeper.py"], True),
+    # The remote slot needs a card_service and a lease (CARDSERVICE_TOKEN or
+    # CARDSERVICE_TOKEN_FILE); without them the file says so and exits 1, so it
+    # is only part of the suite when a lease is present.
+    *( [("cards_remote", ["test_cards_remote.py"], True)]
+       if os.environ.get("CARDSERVICE_TOKEN") or os.environ.get("CARDSERVICE_TOKEN_FILE") else [] ),
     ("stock_image_entropy", ["test_image_entropy.py"], True),
     ("mainnet", ["test_mainnet.py"], True),
     ("tutorial", ["test_tutorial.py"], True),

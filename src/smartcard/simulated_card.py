@@ -48,6 +48,7 @@ from pysatochip.JCconstants import (
 )
 
 from smartcard.Exceptions import CardConnectionException, NoCardException
+from smartcard import remote_card
 
 # --------------------------------------------------------------- the card's own
 #
@@ -1186,6 +1187,14 @@ def kind_for(index):
 
 def current_card():
     index = inserted_index()
+    remote = remote_card.remote_card()
+    if index == remote_card.REMOTE_INDEX and remote is not None:
+        # Which leased card the page picked may have changed since last time.
+        remote._identity()
+        return remote
+    # The fourth slot is not a card here but one somewhere else: a leased
+    # virtual JavaCard behind the page's link to a card service. Nothing in
+    # this registry describes it; see remote_card.py.
     if not 0 <= index < CARD_COUNT:
         return None
     return CARDS[index][kind_for(index)]
@@ -1204,6 +1213,13 @@ def insert(index):
 def eject():
     global _local_slot
     _local_slot = EMPTY
+
+
+def insert_remote():
+    """Put the remote card in the reader. Only meaningful without a tray, as
+    with insert(): the tests and a plain prompt have no page to click."""
+    global _local_slot
+    _local_slot = remote_card.REMOTE_INDEX
 
 
 def wait_for_card(timeout):
@@ -1276,8 +1292,12 @@ def poll():
     _announced = card
     if removed is not None:
         _say(f"{removed.label} removed, {removed.APPLET}")
+        # A remote card leaving the reader releases its lease on the service,
+        # so the next card -- or the same one coming back -- attaches afresh.
+        if removed is remote_card.remote_card():
+            removed.disconnect()
     if added is not None:
-        _say(f"{added.label} inserted, uid={added.uid_sha1}, {added.APPLET}")
+        _say(f"{added.label} inserted, uid={added.uid_sha1}, {added.APPLET}")  # remote: 'unqueried' until the wallet asks
     _polling = True
     try:
         for monitor in list(_monitors):
@@ -1325,6 +1345,7 @@ def announce_present(monitor, observer):
 # waking it. Both types of every slot, because the tray shows the state of
 # whichever type the user has selected and cannot ask Python about the other.
 _published = [[None] * KIND_COUNT for _ in range(CARD_COUNT)]
+_remote_published = None
 
 
 def _pack_state(card):
@@ -1336,12 +1357,23 @@ def _pack_state(card):
 def _publish_all():
     if _tray is None:
         return
+    global _remote_published
     for index, slot in enumerate(CARDS):
         for kind, card in enumerate(slot):
             state = _pack_state(card)
             if _published[index][kind] != state:
                 _published[index][kind] = state
                 _tray.publish(index, kind, state)
+    remote = remote_card.remote_card()
+    if remote is not None and remote.attached:
+        # Passive: the remote card's state is read off the GET STATUS replies
+        # that pass through transmit(). Asking it here would SELECT the applet
+        # again and, on a JavaCard, deselecting loses the PIN the wallet just
+        # verified.
+        state = _pack_state(remote)
+        if _remote_published != state:
+            _remote_published = state
+            _tray.publish(remote_card.REMOTE_INDEX, remote_card.KIND_REMOTE, state)
 
 
 # ------------------------------------------------------------- pyscard surface
@@ -1360,6 +1392,11 @@ class SimulatedCardConnection:
         return self
 
     def disconnect(self):
+        # pysatochip disconnects when it is told the card went away; a remote
+        # card must hear that too, or the next insertion would transmit against
+        # a lease the service has already taken back.
+        if self.card is remote_card.remote_card() and self.card is not None:
+            self.card.disconnect()
         poll()
 
     def addObserver(self, observer):
@@ -1373,7 +1410,8 @@ class SimulatedCardConnection:
         return SimulatedReader.name
 
     def getATR(self):
-        return list(JAVACARD_ATR)
+        # A remote card reports its own, from the service's connect reply.
+        return list(self.card.atr) if getattr(self.card, "atr", None) else list(JAVACARD_ATR)
 
     def transmit(self, apdu, protocol=None):
         # A connection is to one card, not to the reader, so a card that has been
@@ -1391,7 +1429,7 @@ class SimulatedCardService:
 
     def __init__(self, card=None):
         self.card = card if card is not None else current_card()
-        self.atr = list(JAVACARD_ATR)
+        self.atr = list(card.atr) if getattr(card, "atr", None) else list(JAVACARD_ATR)
         self.connection = None
 
     def createConnection(self):

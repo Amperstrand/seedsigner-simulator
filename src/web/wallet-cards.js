@@ -15,17 +15,26 @@
 (function (scope) {
   "use strict";
 
-  // Int32 header slots.
+  // Int32 header slots. The header is 32 Int32s: three control words, twelve
+  // state slots (four slots x three kinds) and three kind words.
   var INSERTED = 0;    // index of the card in the reader, or EMPTY. Page -> worker.
   var EVENT_SEQ = 1;   // bumped on every insert and eject, so the worker can park on it
   var STATE_SEQ = 2;   // bumped when the wallet republishes what a card looks like
-  var CARD_STATE = 3;  // one slot per card *and type*, packed by simulated_card.py
-  var CARD_KIND = 9;   // which type each slot is holding. Page -> worker.
+  var CARD_STATE = 4;  // one slot per card *and type*, packed by simulated_card.py
+  var CARD_KIND = 16;  // which type each slot is holding. Page -> worker.
 
   var CARD_COUNT = 3;
-  // The two card types. SeedKeeper first because it is the default, and because
-  // a zeroed buffer then already says so. simulated_card.py indexes by these.
-  var KINDS = ["SeedKeeper", "Satochip"];
+  // The two card types a slot can hold, and the remote slot's own kind, which
+  // is only ever the third: a leased virtual JavaCard behind the page's link
+  // (wallet-remote.js). simulated_card.py indexes by these.
+  var KIND_SEEDKEEPER = 0;
+  var KIND_SATOCHIP = 1;
+  var KIND_REMOTE = 2;
+  var KINDS = ["SeedKeeper", "Satochip", "Remote"];
+  // The remote card is the fourth slot: after the three simulated ones, so
+  // INSERTED stays 0..CARD_COUNT-1 or this. Mirrored in remote_card.py.
+  var REMOTE_INDEX = 3;
+  var SLOT_COUNT = 4;
   var EMPTY = -1;
   // A card the wallet has not read yet. Only ever visible for the moment between
   // the tray appearing and Python's first publish, during boot.
@@ -34,7 +43,7 @@
   // Labels are a rule rather than a list, so the Python side can derive the same
   // ones without a second copy to keep in step. See simulated_card.py.
   function labelFor(index) {
-    return "Card " + String.fromCharCode(65 + index);
+    return index === REMOTE_INDEX ? "Remote card" : "Card " + String.fromCharCode(65 + index);
   }
 
   // Every slot publishes both of its cards, because the user can switch type
@@ -44,7 +53,7 @@
     return CARD_STATE + index * KINDS.length + kind;
   }
 
-  var HEADER_BYTES = 64;
+  var HEADER_BYTES = 128;
   var TOTAL_BYTES = HEADER_BYTES;
 
   // How often the tray notices that the wallet has republished a card's state.
@@ -62,7 +71,7 @@
     // neither of which is true before anyone says so, so both are set here.
     // CARD_KIND is left alone: zero is SeedKeeper, which is the default.
     Atomics.store(hdr, INSERTED, EMPTY);
-    for (var i = 0; i < CARD_COUNT; i++) {
+    for (var i = 0; i < SLOT_COUNT; i++) {
       for (var k = 0; k < KINDS.length; k++) Atomics.store(hdr, stateSlot(i, k), UNKNOWN);
     }
     return sab;
@@ -156,7 +165,29 @@
     "padding:.2rem .3rem;cursor:pointer;text-align:center}",
     ".cardtray-kind:hover:not(:disabled){color:#d7dbe0;border-color:#3a3f47}",
     ".cardtray-kind:disabled{opacity:.45;cursor:default}",
-    ".cardtray-kind:focus-visible{outline:2px solid #f7931a;outline-offset:2px}"
+    ".cardtray-kind:focus-visible{outline:2px solid #f7931a;outline-offset:2px}",
+
+    // The remote slot: a leased virtual JavaCard on the LAN. One row for the
+    // endpoint and the lease token, then the card itself with a picker for
+    // which of the lease's cards is "in the reader".
+    ".cardtray-remote{display:flex;flex-direction:column;gap:.4rem;width:19rem;max-width:100%;",
+    "padding:.5rem;background:#121418;border:1px solid #2a2e35;border-radius:8px}",
+    ".cardtray-remote-form{display:flex;gap:.35rem}",
+    ".cardtray-remote-form input{flex:1;min-width:0;font:inherit;font-size:.72rem;color:#d7dbe0;",
+    "background:#0b0c0e;border:1px solid #2a2e35;border-radius:5px;padding:.3rem .45rem}",
+    ".cardtray-remote-form input:focus-visible{outline:2px solid #f7931a;outline-offset:1px}",
+    ".cardtray-remote-connect{font:inherit;font-size:.72rem;color:#d7dbe0;background:#f7931a;",
+    "border:1px solid #f7931a;border-radius:5px;padding:.3rem .7rem;cursor:pointer;font-weight:600}",
+    ".cardtray-remote-connect:hover:not(:disabled){filter:brightness(1.08)}",
+    ".cardtray-remote-connect:disabled{opacity:.45;cursor:default}",
+    ".cardtray-remote-status{font-size:.7rem;color:#7c848f;display:flex;gap:.4rem;align-items:center}",
+    ".cardtray-remote-lamp{width:.5rem;height:.5rem;border-radius:50%;background:#3a3f47;flex:none}",
+    ".cardtray-remote--ready .cardtray-remote-lamp{background:#2ecc71;box-shadow:0 0 6px #2ecc71}",
+    ".cardtray-remote--connecting .cardtray-remote-lamp{background:#f7931a}",
+    ".cardtray-remote-pick{display:flex;gap:.35rem;align-items:stretch}",
+    ".cardtray-remote-pick select{flex:1;min-width:0;font:inherit;font-size:.72rem;color:#d7dbe0;",
+    "background:#0b0c0e;border:1px solid #2a2e35;border-radius:5px;padding:.3rem .4rem}",
+    ".cardtray-remote-hint{font-size:.68rem;color:#7c848f}"
   ].join("");
 
   // The contact plate, as it is on the card: eight pads inside a rounded gold
@@ -170,7 +201,9 @@
     '<rect x="11.6" y="9.1" width="6.8" height="4.8" rx="1" fill="#c8a24a"/>' +
     "</svg>";
 
-  function runPage(sab, container) {
+  function runPage(sab, container, options) {
+    options = options || {};
+    var remote = options.remote || null;   // RemoteChannel.runPage(...) or null: no remote slot then
     var root = typeof container === "string" ? document.getElementById(container) : container;
     if (!root) throw new Error("CardTray.runPage: no container");
     var hdr = header(sab);
@@ -221,6 +254,130 @@
 
     tray.appendChild(reader);
     tray.appendChild(row);
+
+    // ---- the remote slot -----------------------------------------------
+    // Only when the page handed over a RemoteChannel (wallet-remote.js). Without
+    // one the tray is exactly the three simulated cards it always was.
+    var remoteUi = null;
+    var paintRemote = null;
+    if (remote) {
+      var box = document.createElement("div");
+      box.className = "cardtray-remote";
+      box.innerHTML =
+        '<div class="cardtray-remote-form">' +
+        '<input class="cardtray-remote-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" ' +
+        'placeholder="card service: wss://host:port" aria-label="Card service endpoint">' +
+        '<input class="cardtray-remote-token" type="password" autocomplete="off" spellcheck="false" ' +
+        'placeholder="lease token" aria-label="Lease token">' +
+        '<button type="button" class="cardtray-remote-connect">Connect</button></div>' +
+        '<div class="cardtray-remote-status"><span class="cardtray-remote-lamp"></span>' +
+        '<span class="cardtray-remote-text">remote card service: offline</span></div>' +
+        '<div class="cardtray-remote-pick"><select class="cardtray-remote-select" aria-label="Leased card" disabled>' +
+        '<option value="">—</option></select>' +
+        '<button type="button" class="cardtray-card cardtray-remote-card" data-index="' + REMOTE_INDEX + '" ' +
+        'aria-pressed="false" disabled>' +
+        '<span class="cardtray-top">' + CHIP +
+        '<span class="cardtray-marks"><span class="cardtray-in">IN</span>' +
+        '<span class="cardtray-pill">?</span></span></span>' +
+        '<span class="cardtray-name">Remote</span>' +
+        '<span class="cardtray-tries"></span></button></div>' +
+        '<div class="cardtray-remote-hint">A virtual JavaCard leased to this page. The token stays in this tab.</div>';
+      tray.appendChild(box);
+      if (options.cardserviceUrl) box.querySelector(".cardtray-remote-url").value = options.cardserviceUrl;
+      remoteUi = {
+        box: box,
+        url: box.querySelector(".cardtray-remote-url"),
+        token: box.querySelector(".cardtray-remote-token"),
+        connect: box.querySelector(".cardtray-remote-connect"),
+        text: box.querySelector(".cardtray-remote-text"),
+        select: box.querySelector(".cardtray-remote-select"),
+        card: box.querySelector(".cardtray-remote-card"),
+        name: box.querySelector(".cardtray-name"),
+        pill: box.querySelector(".cardtray-pill"),
+        tries: box.querySelector(".cardtray-tries"),
+        busy: false
+      };
+      cards.push({ button: remoteUi.card, name: remoteUi.name, pill: remoteUi.pill, tries: remoteUi.tries, kind: null });
+
+      remoteUi.connect.addEventListener("click", function () {
+        if (remoteUi.busy) return;
+        var url = remoteUi.url.value.trim();
+        var token = remoteUi.token.value.trim();
+        if (!url || !token) {
+          remoteUi.text.textContent = "enter the card service endpoint and the lease token";
+          return;
+        }
+        remoteUi.busy = true;
+        remoteUi.connect.disabled = true;
+        remoteUi.text.textContent = "connecting…";
+        remote.connect(url, token).then(function (ok) {
+          remoteUi.busy = false;
+          remoteUi.connect.disabled = false;
+          remoteUi.token.value = "";   // typed once: the socket holds the lease from here on
+          paintRemote();
+          track(ok ? "connect" : "connect-refused", url.replace(/^wss?:\/\//, ""));
+        });
+      });
+
+      paintRemote = function () {
+        var st = remote.status();
+        var list = st.cards || [];
+        var picked = st.card ? st.card.split("|")[0] : "";
+        remoteUi.box.classList.toggle("cardtray-remote--ready", st.state === "ready");
+        remoteUi.box.classList.toggle("cardtray-remote--connecting", st.state === "connecting");
+        if (st.state === "ready") {
+          var names = list.map(function (c) { return c.id; }).join(", ");
+          remoteUi.text.textContent = "lease " + st.lease + (st.expires ? " (expires " + st.expires.replace("T", " ").slice(0, 16) + "Z)" : "")
+                                    + ": " + (names || "no cards");
+        } else if (st.state === "connecting") {
+          remoteUi.text.textContent = "connecting…";
+        } else {
+          remoteUi.text.textContent = "remote card service: offline" + (st.refusal ? " — " + st.refusal : "");
+        }
+        // The picker lists the lease's cards; keep the choice if it is still there.
+        var previous = remoteUi.select.value;
+        remoteUi.select.innerHTML = "";
+        list.forEach(function (c) {
+          var option = document.createElement("option");
+          option.value = c.id;
+          option.textContent = c.id + (c.busy ? " (busy)" : "") + " · " + c.type;
+          remoteUi.select.appendChild(option);
+        });
+        if (list.length) {
+          var chosen = list.some(function (c) { return c.id === previous; }) ? previous
+                     : list.some(function (c) { return c.id === picked; }) ? picked : null;
+          remoteUi.select.disabled = false;
+          if (chosen) remoteUi.select.value = chosen;
+          if (chosen && chosen !== picked) {
+            var type = list.filter(function (c) { return c.id === chosen; })[0].type;
+            remote.setCard(chosen, type);
+          }
+        } else {
+          remoteUi.select.disabled = true;
+        }
+        var ready = st.state === "ready" && !!remoteUi.select.value;
+        remoteUi.card.disabled = !ready;
+      };
+
+      remoteUi.select.addEventListener("change", function () {
+        var chosen = remoteUi.select.value;
+        var st = remote.status();
+        var card = (st.cards || []).filter(function (c) { return c.id === chosen; })[0];
+        if (card) remote.setCard(chosen, card.type);
+        // Swapping the card while it is in the reader is ejecting one and
+        // inserting the other, which is what the one-reader rule says.
+        if (inserted() === REMOTE_INDEX && chosen) move(REMOTE_INDEX);
+        paint();
+        remoteUi.select.blur();
+      });
+
+      // The token field must not reach the wallet's key handler as keystrokes.
+      box.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); }
+        event.stopPropagation();
+      });
+    }
+
     root.appendChild(tray);
 
     function inserted() { return Atomics.load(hdr, INSERTED); }
@@ -291,6 +448,36 @@
           ? "Eject " + labelFor(i) + " to change its type"
           : "Swap for a " + KINDS[1 - cardKind];
       }
+
+      if (remoteUi) {
+        var rstate = describe(Atomics.load(hdr, stateSlot(REMOTE_INDEX, KIND_REMOTE)));
+        var chosen = remote.status().card ? remote.status().card.split("|")[0] : "";
+        remoteUi.card.setAttribute("aria-pressed", String(current === REMOTE_INDEX));
+        remoteUi.name.textContent = chosen ? "Remote " + chosen : "Remote";
+        remoteUi.pill.textContent = rstate.label;
+        if (rstate.known) remoteUi.pill.dataset.kind = rstate.kind;
+        else delete remoteUi.pill.dataset.kind;
+        remoteUi.tries.textContent =
+          rstate.tries !== null && rstate.tries < 5 ? rstate.tries + " PIN tries left" : "";
+        remoteUi.card.title = chosen ? "Put " + chosen + " in the reader" : "connect and pick a leased card first";
+      }
+    }
+
+    if (remoteUi) {
+      remoteUi.card.addEventListener("click", function () {
+        if (inserted() === REMOTE_INDEX) {
+          track("eject", "Remote");
+          eject();
+        } else if (remoteUi.select.value) {
+          track("insert", remoteUi.select.value);
+          move(REMOTE_INDEX);
+        }
+        remoteUi.card.blur();
+      });
+      // The remote status line changes on its own (socket state), so it is
+      // repainted on the same clock as the pills.
+      setInterval(paintRemote, REPAINT_MS);
+      paintRemote();
     }
 
     row.addEventListener("click", function (event) {
@@ -361,6 +548,7 @@
 
     return {
       count: CARD_COUNT,
+      remote: REMOTE_INDEX,
       empty: EMPTY,
 
       // Which card is in the reader right now, read fresh every time: the tray
