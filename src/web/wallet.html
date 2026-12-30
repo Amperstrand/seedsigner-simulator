@@ -1593,7 +1593,13 @@ const cardBuffer = SMARTCARD ? CardTray.createBuffer() : null;
 // And the link to a leased virtual card on the LAN (wallet-remote.js): the page
 // owns the socket, the worker parks on shared memory for each round trip. Only
 // under the smartcard firmware, for the same reason as the tray.
-const remoteBuffer = SMARTCARD && window.RemoteChannel ? RemoteChannel.createBuffer() : null;
+// The remote slot exists only when the page is given a card service
+// (?cardservice=wss://host/ws) or asked for it (?remote=1): without one, the
+// tray is the three simulated cards upstream ships, which is what a public
+// deployment wants -- nothing to configure, nothing to mistype.
+const REMOTE_ASKED = SMARTCARD && window.RemoteChannel
+  && !!(search.get("cardservice") || search.get("remote"));
+const remoteBuffer = REMOTE_ASKED ? RemoteChannel.createBuffer() : null;
 const remoteRelay = remoteBuffer ? RemoteChannel.runPage(remoteBuffer) : null;
 
 // An index into BUTTON_NAMES on the Python side. This fork identifies
