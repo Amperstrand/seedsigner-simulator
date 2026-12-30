@@ -79,9 +79,17 @@ def main() -> int:
         context = browser.new_context(viewport={"width": 900, "height": 1200})
         page = context.new_page()
         log = Log(page)
+        # Without ?cardservice= the page is upstream's: three simulated cards, no
+        # remote slot (what a public deployment shows). With it, the slot is
+        # there and the endpoint is pre-filled.
         page.goto(harness.wallet_url())
-
         log.wait(r"display\(\) enter: MainMenuScreen", 300, "the wallet to boot")
+        log.wait(r"\[card\] tray attached", 30, "the card tray to reach Python")
+        check("without ?cardservice= the tray is the three simulated cards only",
+              page.locator(".cardtray-row .cardtray-card").count() == 3 and page.locator(".cardtray-remote").count() == 0)
+        page.goto(harness.wallet_url(cardservice=SERVICE_URL))
+        log.wait(r"display\(\) enter: MainMenuScreen", 300, "the wallet to boot again")
+
         log.wait(r"\[card\] tray attached", 30, "the card tray to reach Python")
         check("the three simulated cards are still there",
               page.locator(".cardtray-row .cardtray-card").count() == 3)
