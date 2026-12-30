@@ -69,8 +69,13 @@ def main() -> int:
     spki = os.environ.get("SIM_CA_SPKI")
     if spki:
         args.append("--ignore-certificate-errors-spki-list=" + spki)
+    # SIM_CHROMIUM: a browser build already on the host (another Playwright
+    # pin's), instead of re-downloading this pin's own.
+    launch = {"args": args}
+    if os.environ.get("SIM_CHROMIUM"):
+        launch["executable_path"] = os.environ["SIM_CHROMIUM"]
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=args)
+        browser = p.chromium.launch(**launch)
         context = browser.new_context(viewport={"width": 900, "height": 1200})
         page = context.new_page()
         log = Log(page)

@@ -162,27 +162,32 @@ class RemoteCard:
         log the wallet out of the card it was using.
         """
         # pysatochip sends GET DATA as a bare 4-byte header, so no Lc/Le is required here.
-        if len(apdu) < 4 or len(response) < 2 or response[-2:] != b"\x90\x00":
+        if len(apdu) < 4 or len(response) < 2:
             return
         cla, ins, p1, p2 = apdu[0], apdu[1], apdu[2], apdu[3]
         body = response[:-2]
+        if cla == 0x80 and ins == 0xCA:
+            # The identity is whatever the card manager answered: the jCardSim
+            # stand-in answers all three, the Oracle ISD answers CPLC and may
+            # refuse IIN/CIN (6A88); pysatochip concatenates what it gets and
+            # hashes that, so the same bytes are kept here, in the same order.
+            if (p1, p2) == (0x9F, 0x7F):
+                self._cplc, self._iin, self._cin = body if response[-2:] == b"\x90\x00" else b"", b"", b""
+            elif (p1, p2) == (0x00, 0x42) and self._cplc is not None:
+                self._iin = body if response[-2:] == b"\x90\x00" else b""
+            elif (p1, p2) == (0x00, 0x45) and self._cplc is not None:
+                self._cin = body if response[-2:] == b"\x90\x00" else b""
+                if self._log is not None:
+                    self._log(f"[card] {self.label} identity read off the wire: uid={self.uid_sha1}")
+            return
+        if response[-2:] != b"\x90\x00":
+            return
         if cla == 0xB0 and ins == INS_GET_STATUS and len(body) >= 11:
             # [versions(4) | PIN0-PUK0-PIN1-PUK1 tries (4) | needs2FA | is_seeded |
             #  setupDone | needs_secure_channel (| nfc_policy on SeedKeeper)]
             self.remaining_tries = [body[4], body[5], body[6], body[7]]
             self.is_seeded = bool(body[9])
             self.setup_done = bool(body[10])
-        elif cla == 0x80 and ins == 0xCA:
-            # pysatochip hashes CPLC + IIN + CIN into the card's identity; keep
-            # the three blobs in the order it concatenates them.
-            if (p1, p2) == (0x9F, 0x7F):
-                self._cplc, self._iin, self._cin = body, b"", b""
-            elif (p1, p2) == (0x00, 0x42):
-                self._iin = body
-            elif (p1, p2) == (0x00, 0x45):
-                self._cin = body
-                if self._log is not None:
-                    self._log(f"[card] {self.label} identity read off the wire: uid={self.uid_sha1}")
 
     @property
     def uid_sha1(self):
