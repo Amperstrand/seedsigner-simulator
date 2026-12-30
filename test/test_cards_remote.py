@@ -87,10 +87,11 @@ def main() -> int:
         log.wait(r"\[card\] tray attached", 30, "the card tray to reach Python")
         check("without ?cardservice= the tray is the three simulated cards only",
               page.locator(".cardtray-row .cardtray-card").count() == 3 and page.locator(".cardtray-remote").count() == 0)
+        window = log.mark()
         page.goto(harness.wallet_url(cardservice=SERVICE_URL))
-        log.wait(r"display\(\) enter: MainMenuScreen", 300, "the wallet to boot again")
-
-        log.wait(r"\[card\] tray attached", 30, "the card tray to reach Python")
+        # searched from the mark: the first boot's lines are still in the log
+        log.wait(r"display\(\) enter: MainMenuScreen", 300, "the wallet to boot again", window)
+        log.wait(r"\[card\] tray attached", 30, "the card tray to reach Python", window)
         check("the three simulated cards are still there",
               page.locator(".cardtray-row .cardtray-card").count() == 3)
         check("and the remote slot is mounted", page.locator(".cardtray-remote").count() == 1)
